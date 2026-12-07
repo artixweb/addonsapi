@@ -3,8 +3,9 @@
 declare(strict_types=1);
 
 /**
- * Calculate PrestaShop version usage from Addons support threads created from
- * 1 January 2024 through the current date.
+ * Calculate PrestaShop version usage from Addons support threads. Without
+ * --from, every thread the API returns is counted, however old; --to defaults
+ * to the current date.
  *
  * Usage:
  *   PRESTASHOP_ADDONS_API_KEY='...' php prestashop-version-stats.php
@@ -13,9 +14,8 @@ declare(strict_types=1);
  */
 
 const THREADS_ENDPOINT = 'https://api.addons.prestashop.com/request/seller/threads';
-const REPORT_START_DATE = '2024-01-01 00:00:00 UTC';
 
-/** @return array{apiKey: string, limit: int, maxPages: int, reportStart: DateTimeImmutable, reportEnd: DateTimeImmutable} */
+/** @return array{apiKey: string, limit: int, maxPages: int, reportStart: ?DateTimeImmutable, reportEnd: DateTimeImmutable} */
 function options(array $argv): array
 {
     $arguments = getopt('', ['api-key:', 'limit::', 'max-pages::', 'from:', 'to:']);
@@ -36,12 +36,12 @@ function options(array $argv): array
 
     $reportStart = isset($arguments['from'])
         ? dateOption((string) $arguments['from'], '--from', false)
-        : new DateTimeImmutable(REPORT_START_DATE);
+        : null;
     $reportEnd = isset($arguments['to'])
         ? dateOption((string) $arguments['to'], '--to', true)
         : new DateTimeImmutable('now', new DateTimeZone('UTC'));
 
-    if ($reportStart > $reportEnd) {
+    if ($reportStart !== null && $reportStart > $reportEnd) {
         fwrite(STDERR, "--from must not be later than --to.\n");
         exit(1);
     }
@@ -231,7 +231,7 @@ try {
             if ($oldestDate === null || $date < $oldestDate) {
                 $oldestDate = $date;
             }
-            if ($date < $cutoff || $date > $reportEnd) {
+            if (($cutoff !== null && $date < $cutoff) || $date > $reportEnd) {
                 continue;
             }
 
@@ -246,8 +246,9 @@ try {
 
         // Do not assume a short page is the last page: the Addons API can cap a
         // requested limit. A repeated page, an empty response, or a date older
-        // than the reporting window is the reliable stopping condition.
-        if ($newRows === 0 || ($oldestDate !== null && $oldestDate < $cutoff)) {
+        // than the reporting window is the reliable stopping condition. Without
+        // --from there is no lower bound, so paging runs until the API runs out.
+        if ($newRows === 0 || ($cutoff !== null && $oldestDate !== null && $oldestDate < $cutoff)) {
             break;
         }
     }
@@ -258,7 +259,10 @@ try {
 
 $total = array_sum($versions);
 if ($total === 0) {
-    fwrite(STDERR, "No valid versionps values found in threads created since {$cutoff->format('Y-m-d')}.\n");
+    $window = $cutoff !== null
+        ? "created between {$cutoff->format('Y-m-d')} and {$reportEnd->format('Y-m-d')}"
+        : "created up to {$reportEnd->format('Y-m-d')}";
+    fwrite(STDERR, "No valid versionps values found in threads {$window}.\n");
     exit(0);
 }
 
@@ -283,7 +287,7 @@ foreach ($majorVersions as $version => $count) {
 fwrite(STDERR, sprintf(
     "\nBased on %d threads with versionps values from %s through %s (%d without versionps, %d without a readable date).\n",
     $total,
-    $cutoff->format('Y-m-d'),
+    $cutoff?->format('Y-m-d') ?? 'the oldest available thread',
     $reportEnd->format('Y-m-d'),
     $missingVersion,
     $missingDate
